@@ -293,15 +293,17 @@ class TestDiscover(unittest.TestCase):
                 auth.Auth0Settings.discover(self.SERVER)
 
     def test_all_scopes_and_offline_access_are_requested(self):
-        scopes = SETTINGS.scope.split()
-        for scope in (
-            "openid",
-            "email",
-            "offline_access",
-            "expressions:api",
-            "supermodel:score",
-        ):
-            self.assertIn(scope, scopes)
+        self.assertEqual(
+            sorted(SETTINGS.scope.split()),
+            [
+                "email",
+                "expressions:api",
+                "offline_access",
+                "openid",
+                "profile",
+                "supermodel:score",
+            ],
+        )
 
 
 def _token_response(status=200, **body):
