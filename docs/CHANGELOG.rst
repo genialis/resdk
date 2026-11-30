@@ -55,12 +55,12 @@ Fixed
 
 Changed
 -------
-- **Breaking:** authenticate only with Auth0 bearer tokens. ``login()``
-  signs in through Auth0: with a username and password through the password
-  grant, without a username through ``login_with_auth0()``. A username and
-  password for a server that names no Auth0 tenant, or that does not accept
-  the token, raise an error instead of falling back to the server's login.
-  Signing in with a username and password, or through Auth0 without
+- **BACKWARD INCOMPATIBLE:** Authenticate only with Auth0 bearer tokens.
+  ``login()`` signs in through Auth0: with a username and password through the
+  password grant, without a username through ``login_with_auth0()``. A
+  username and password for a server that names no Auth0 tenant, or that does
+  not accept the token, raise an error instead of falling back to the server's
+  login. Signing in with a username and password, or through Auth0 without
   ``RESDK_TOKEN``, needs an HTTPS server URL: with ``http://localhost:8000``,
   ``RESOLWE_API_USERNAME`` and ``RESOLWE_API_PASSWORD`` raise a ``ValueError``
 - Remove the ``pandas<3.0.0`` requirement. The relation columns of the
@@ -89,8 +89,8 @@ Changed
 
 Removed
 -------
-- **Breaking:** remove the server's SAML login: the password login
-  (``saml-auth/api-login/``) and the browser login
+- **BACKWARD INCOMPATIBLE:** Remove the server's SAML login: the password
+  login (``saml-auth/api-login/``) and the browser login
   (``saml-auth/remote-login/``), ``AUTOMATIC_LOGIN_POSTFIX``,
   ``INTERACTIVE_LOGIN_POSTFIX``, the session cookies and CSRF header, and the
   ``username``, ``password`` and ``interactive`` arguments and ``cookies``
