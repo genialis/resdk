@@ -23,11 +23,8 @@ import pandas as pd
 
 from resdk.resources import Collection, Data
 from resdk.tables.qc import QCTables
-from resdk.utils.table_cache import load_pickle, save_pickle
 
 from .base import BaseTables
-
-CHUNK_SIZE = 1000
 
 
 class RNATables(BaseTables):
@@ -269,40 +266,6 @@ class RNATables(BaseTables):
             # assigning the build.
             pass
         return df
-
-    def _mapping(self, ids: List[str], source: str, species: str) -> Dict[str, str]:
-        """Fetch and cache gene mapping."""
-        mapping_cache = os.path.join(self.cache_dir, f"{source}_{species}.pickle")
-        mapping = load_pickle(mapping_cache)
-        if mapping is None:
-            mapping = {}
-
-        # download only the genes that are not in cache
-        diff = list(set(ids) - set(mapping.keys()))
-        if diff:
-            diff_mapping = self._download_mapping(diff, source, species)
-            mapping.update(diff_mapping)
-            save_pickle(mapping, mapping_cache, override=True)
-        return mapping
-
-    def _download_mapping(
-        self, ids: List[str], source: str, species: str
-    ) -> Dict[str, str]:
-        """Download gene mapping."""
-        sublists = [ids[i : i + CHUNK_SIZE] for i in range(0, len(ids), CHUNK_SIZE)]
-        mapping = {}
-        for sublist in self.tqdm(
-            sublists,
-            desc="Downloading gene mapping",
-            ncols=100,
-            file=open(os.devnull, "w") if self.progress_callable else None,
-            callable=self.progress_callable,
-        ):
-            features = self.resolwe.feature.filter(
-                source=source, species=species, feature_id__in=sublist
-            )
-            mapping.update({f.feature_id: f.name for f in features})
-        return mapping
 
     @property
     @lru_cache()
