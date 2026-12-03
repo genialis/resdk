@@ -477,7 +477,12 @@ class BaseTables(abc.ABC):
 
         return meta
 
-    def _get_data_uri(self, data: Data, data_type: str) -> str:
+    def _get_data_uri(self, data: Data, data_type: str) -> Optional[str]:
+        """Return the uri of the file of ``data`` for ``data_type``.
+
+        Subclasses may return ``None`` for a data object without such a file.
+        The data object is then skipped by :meth:`_download_data`.
+        """
         field_name = self.data_type_to_field_name[data_type]
         files = data.files(field_name=field_name)
 
@@ -529,8 +534,11 @@ class BaseTables(abc.ABC):
 
         :param parsed: list of ``pd.Series`` returned by ``_parse_file``,
                        each named by its sample id
-        :return: table with samples in rows and features in columns
+        :return: table with samples in rows and features in columns, empty
+                 when no file was parsed
         """
+        if not parsed:
+            return pd.DataFrame(index=pd.Index([], name="sample_id"))
         df = pd.concat(parsed, axis=1).T.sort_index().sort_index(axis=1)
         df.index.name = "sample_id"
         return df
@@ -626,10 +634,15 @@ class BaseTables(abc.ABC):
         ):
             data_subset = self._data[i : i + EXP_ASYNC_CHUNK_SIZE]
 
-            # Mapping from file uri to sample id
-            uri_to_id = {
-                self._get_data_uri(d, data_type): d.sample.id for d in data_subset
-            }
+            # Mapping from file uri to sample id. Data objects without the file
+            # are skipped (see _get_data_uri).
+            uri_to_id = {}
+            for d in data_subset:
+                uri = self._get_data_uri(d, data_type)
+                if uri is not None:
+                    uri_to_id[uri] = d.sample.id
+            if not uri_to_id:
+                continue
 
             source_urls = self._get_data_urls(uri_to_id.keys())
             urls_ids = [(url, uri_to_id[uri]) for uri, url in source_urls.items()]

@@ -273,3 +273,24 @@ The individual sets of metrics can be accessed as attributes of the object::
     qt.wgs
     # ...
 
+
+The ``genebody_coverage_bias`` column of ``qt.rnaseq`` shows whether reads
+cover one end of the gene body more than the other. It is the share of the
+QoRTs gene body coverage in the 3' half of the gene body minus the share in the
+5' half, so it ranges from -1 to 1:
+
+- 0 means balanced coverage.
+- Positive values mean more coverage toward the 3' end, which is typical of
+  degraded RNA in poly(A)-selected libraries.
+- Negative values mean more coverage toward the 5' end.
+
+The coverage profile it is computed from is available as ``qt.qorts_genebody``.
+Libraries that sequence only the 3' end of transcripts, such as QuantSeq, have a
+strong 3' bias by design. Use the value to compare samples processed the same
+way.
+
+The value is missing if the MultiQC report of a sample has no gene body
+coverage. Only RNA-seq workflows that run QoRTs report it, starting with
+MultiQC process version 1.23.0. Versions before 1.27.0 report the coverage of
+all genes instead of the genes in the upper-middle quartile of expression, so
+their values are not directly comparable with those of newer versions.
