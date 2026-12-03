@@ -477,7 +477,12 @@ class BaseTables(abc.ABC):
 
         return meta
 
-    def _get_data_uri(self, data: Data, data_type: str) -> str:
+    def _get_data_uri(self, data: Data, data_type: str) -> Optional[str]:
+        """Return the uri of the file of ``data`` for ``data_type``.
+
+        Subclasses may return ``None`` for a data object without such a file.
+        The data object is then skipped by :meth:`_download_data`.
+        """
         field_name = self.data_type_to_field_name[data_type]
         files = data.files(field_name=field_name)
 

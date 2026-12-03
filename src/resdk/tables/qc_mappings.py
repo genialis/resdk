@@ -1078,3 +1078,12 @@ MITOCHONDRIAL_CONTENT_MAP = [
         "type": "Float64",
     },
 ]
+
+# Computed by ``QCTables`` from the QoRTs gene body coverage profile. The entry
+# sets only the column type.
+GENEBODY_BIAS_MAP = [
+    {
+        "slug": "genebody_coverage_bias",
+        "type": "Float64",
+    },
+]

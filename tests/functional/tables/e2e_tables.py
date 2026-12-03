@@ -42,7 +42,7 @@ class TestTables(BaseResdkFunctionalTest):
         self.assertIn("general.species", self.ct.meta.columns)
 
     def test_qc(self):
-        self.assertEqual(self.ct.qc.shape, (6, 25))
+        self.assertEqual(self.ct.qc.shape, (6, 26))
         self.assertIn(146756, self.ct.qc.index)
         self.assertIn("total_read_count_raw", self.ct.qc.columns)
         self.assertEqual(int(self.ct.qc.loc[146756, "total_read_count_raw"]), 46910187)

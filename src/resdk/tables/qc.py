@@ -21,13 +21,16 @@ from io import BytesIO
 from pathlib import Path
 from typing import Callable, Optional
 
+import numpy as np
 import pandas as pd
+from packaging.version import Version
 
 from resdk.resources import Collection, Data
 
 from .base import BaseTables
 from .qc_mappings import (
     BOWTIE2_MAP,
+    GENEBODY_BIAS_MAP,
     GENERAL_ALIGNMENT_MAP,
     GENERAL_FASTQ_MAP,
     GENERAL_QC_MAP,
@@ -383,6 +386,59 @@ def qorts_genebody_parser(file_object, name, **kwargs):
     return series
 
 
+def genebody_coverage_bias(profile: pd.Series):
+    """Return the 5' to 3' bias of a gene body coverage profile.
+
+    The bias is the share of coverage in the 3' half of the gene body minus
+    the share in the 5' half. It ranges from -1 to 1: 0 means balanced
+    coverage, positive values mean more coverage toward the 3' end and
+    negative values more toward the 5' end.
+
+    The value is missing if the profile is empty, has missing, negative or
+    infinite values or has no coverage.
+
+    :param profile: coverage of each gene body bin, indexed by the upper bound
+                    of the bin in percent of the gene body length (5' -> 3')
+    """
+    if (
+        profile.empty
+        or profile.isna().any()
+        or np.isinf(profile).any()
+        or (profile < 0).any()
+    ):
+        return pd.NA
+    total = profile.sum()
+    if not total > 0:
+        return pd.NA
+    share = profile / total
+    return share[share.index > 50].sum() - share[share.index <= 50].sum()
+
+
+def qorts_genebody_bias_parser(file_object, name, **kwargs):
+    """Parse QoRTs genebody coverage file into its 5' to 3' bias.
+
+    The bias is missing if the file does not hold exactly one profile, see
+    :func:`genebody_coverage_bias`. It is also missing, with a warning, if the
+    file cannot be parsed, so that one malformed file does not fail the table
+    of the whole collection.
+    """
+    bias = pd.NA
+    try:
+        profile = qorts_genebody_parser(file_object, name)
+        if isinstance(profile, pd.Series):
+            bias = genebody_coverage_bias(profile)
+    # An empty file raises EmptyDataError (a ValueError) and a non-numeric bin
+    # label a ValueError. A non-numeric value raises a TypeError, and a file
+    # with a single bin an AttributeError, as its profile is not a Series.
+    except (ValueError, TypeError, AttributeError) as error:
+        warnings.warn(
+            f"Could not parse the gene body coverage of sample {name}; "
+            f"its gene body coverage bias is left empty: {error}",
+            UserWarning,
+        )
+    return pd.Series({"genebody_coverage_bias": bias}, name=name)
+
+
 class QCTables(BaseTables):
     """A helper class to fetch collection's QC data.
 
@@ -403,8 +459,9 @@ class QCTables(BaseTables):
 
     # Fetch the MultiQC input in addition to the base fields so the origin
     # reads object (and its read-mate layout) can be resolved for fragment
-    # count reporting.
-    DATA_FIELDS = BaseTables.DATA_FIELDS + ["input"]
+    # count reporting. The process version tells which data types a report
+    # can be used for (see ``min_process_version`` in ``DATA_TYPES``).
+    DATA_FIELDS = BaseTables.DATA_FIELDS + ["input", "process__version"]
 
     # Data types:
     # The properties are invoked dynamically based on the data type name.
@@ -427,6 +484,7 @@ class QCTables(BaseTables):
     SAMTOOLS_FLAGSTAT = "samtools_flagstat"
     QORTS_SUMMARY = "qorts_summary"
     QORTS_GENEBODY = "qorts_genebody"
+    GENEBODY_BIAS = "genebody_bias"
     BOWTIE2_SUMMARY = "bowtie2_summary"
 
     # Data groups:
@@ -577,11 +635,28 @@ class QCTables(BaseTables):
             "column_map": QORTS_SUMMARY_MAP,
             "groups": [],
         },
+        # Optional data types have a file that only some MultiQC reports
+        # include. Samples without the file get missing values. The gene body
+        # coverage file is made only by RNA-seq workflows that run QoRTs,
+        # starting with MultiQC process version 1.23.0.
         QORTS_GENEBODY: {
             "file": "multiqc_data/multiqc_genebody_qc.txt",
             "parser": qorts_genebody_parser,
             "column_map": [],
             "groups": [],
+            "optional": True,
+        },
+        GENEBODY_BIAS: {
+            "file": "multiqc_data/multiqc_genebody_qc.txt",
+            "parser": qorts_genebody_bias_parser,
+            "column_map": GENEBODY_BIAS_MAP,
+            "groups": [RNASEQ_GROUP],
+            "optional": True,
+            # Samples whose report was made by an older MultiQC process version
+            # get missing values. Versions up to 1.25.0 profile all genes
+            # instead of the genes in the upper-middle quartile of expression,
+            # and 1.26.0 can do either, so their bias is not comparable.
+            "min_process_version": "1.27.0",
         },
         BOWTIE2_SUMMARY: {
             "file": "multiqc_data/multiqc_bowtie2.txt",
@@ -687,6 +762,14 @@ class QCTables(BaseTables):
 
         When the file backing ``data_type`` was already downloaded for another
         data type, it is parsed from memory and no request is made at all.
+
+        The table of an optional data type has a row for every sample, and
+        all of its mapped columns, even if only some or none of the samples
+        have the file.
+
+        Samples whose report was made by a process version older than the
+        ``min_process_version`` of the data type get missing values. Their
+        file is still downloaded, as other data types may share it.
         """
         if data_type == self.GENERAL_FASTQ:
             self._mate_fastq_groups()
@@ -706,6 +789,24 @@ class QCTables(BaseTables):
 
         if self.DATA_TYPES[data_type].get("best_effort"):
             df = self._fill_left_out_samples(df, data_type)
+        if self.DATA_TYPES[data_type].get("optional"):
+            df = self._reindex_optional(df, data_type)
+        if min_version := self.DATA_TYPES[data_type].get("min_process_version"):
+            df = self._clear_older_versions(df, min_version)
+        return df
+
+    def _clear_older_versions(self, df: pd.DataFrame, min_version: str) -> pd.DataFrame:
+        """Set the values of samples processed before ``min_version`` to missing.
+
+        The version is that of the process that made the MultiQC report of the
+        sample.
+        """
+        older_ids = [
+            data_obj.sample.id
+            for data_obj in self._data
+            if Version(data_obj.process.version) < Version(min_version)
+        ]
+        df.loc[df.index.intersection(older_ids)] = pd.NA
         return df
 
     def _fill_left_out_samples(self, df: pd.DataFrame, data_type: str) -> pd.DataFrame:
@@ -729,6 +830,20 @@ class QCTables(BaseTables):
             column["slug"] for column in self.DATA_TYPES[data_type]["column_map"]
         ]
         return df.reindex(index=pd.Index(sample_ids, name="sample_id"), columns=columns)
+
+    def _reindex_optional(self, df: pd.DataFrame, data_type: str) -> pd.DataFrame:
+        """Add missing rows for samples without the file of ``data_type``.
+
+        The mapped columns are added as well, so that they are present even
+        when no sample has the file.
+        """
+        sample_ids = sorted(data_obj.sample.id for data_obj in self._data)
+        df = df.reindex(sample_ids)
+        df.index.name = "sample_id"
+        for column in self.DATA_TYPES[data_type]["column_map"]:
+            if column["slug"] not in df.columns:
+                df[column["slug"]] = pd.NA
+        return df
 
     async def _download_file(self, url, session, sample_id, data_type):
         """Download a single report file and parse it.
@@ -810,7 +925,9 @@ class QCTables(BaseTables):
     def _get_data_uri(self, data: Data, data_type: str) -> Optional[str]:
         """Get the file path based on data type.
 
-        Return ``None`` if the report has no file for a best-effort data type.
+        Return ``None`` if the report has no file for a best-effort or an
+        optional data type, so that the sample is skipped instead of failing
+        the download.
         """
         if data_type not in self.DATA_TYPES:
             raise ValueError(f"Unknown data type: {data_type}")
@@ -824,7 +941,8 @@ class QCTables(BaseTables):
             target_fn2 = target_fn.replace(suffix, f"-plot{suffix}")
             if target_fn2 in files:
                 return f"{data.id}/{target_fn2}"
-            if self.DATA_TYPES[data_type].get("best_effort"):
+            spec = self.DATA_TYPES[data_type]
+            if spec.get("best_effort") or spec.get("optional"):
                 return None
 
         return f"{data.id}/{target_fn}"

@@ -14,6 +14,16 @@ Added
   ``rnaseq`` output: the percentage of mapped read segments on the
   mitochondrial contig, computed from the samtools idxstats report. It is
   also available as ``QCTables.mitochondrial_content``
+- Add the ``genebody_coverage_bias`` column to the ``QCTables`` ``rnaseq``
+  output: the share of QoRTs gene body coverage in the 3' half of the gene
+  body minus the share in the 5' half. It is also available as
+  ``QCTables.genebody_bias``. It is missing for reports made by MultiQC
+  process versions older than 1.27.0
+
+Fixed
+-----
+- Return missing values in ``QCTables.qorts_genebody`` for samples whose
+  MultiQC report has no gene body coverage, instead of failing the download
 
 
 ===================

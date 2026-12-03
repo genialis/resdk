@@ -22,9 +22,11 @@ from resdk.tables.base import BaseTables
 from resdk.tables.qc import (
     QCTables,
     _mate_file_groups,
+    genebody_coverage_bias,
     general_multiqc_parser,
     macs_prepeak_parser,
     mitochondrial_content_parser,
+    qorts_genebody_bias_parser,
 )
 
 from .utils import server_resource
@@ -903,3 +905,212 @@ class TestMacsPrepeakParser(unittest.TestCase):
 
         self.assertAlmostEqual(series["case_prepeak_mapped_percentage"], 0.955)
         self.assertTrue(pd.isna(series["control_prepeak_mapped_percentage"]))
+
+
+GENEBODY_FILE = "multiqc_data/multiqc_genebody_qc.txt"
+# QoRTs gene body bins, labelled by their upper bound in percent (5' -> 3').
+GENEBODY_BINS = [2.5 * i for i in range(1, 41)]
+
+
+def genebody_report(*profiles):
+    """Return the content of a MultiQC gene body coverage file."""
+    lines = ["Sample\t" + "\t".join(str(b) for b in GENEBODY_BINS)]
+    for i, profile in enumerate(profiles):
+        lines.append(f"sample{i}\t" + "\t".join(str(v) for v in profile))
+    return "\n".join(lines) + "\n"
+
+
+class TestGenebodyCoverageBias(unittest.TestCase):
+    def test_uniform_coverage_has_no_bias(self):
+        profile = pd.Series(1 / 40, index=GENEBODY_BINS)
+        self.assertAlmostEqual(genebody_coverage_bias(profile), 0.0)
+
+    def test_coverage_in_one_half(self):
+        index = pd.Index(GENEBODY_BINS)
+        three_prime = pd.Series((index > 50).astype(float), index=index)
+        self.assertAlmostEqual(genebody_coverage_bias(three_prime), 1.0)
+        self.assertAlmostEqual(genebody_coverage_bias(1 - three_prime), -1.0)
+
+    def test_profile_is_normalised(self):
+        # 2 of 10 reads are in the 5' half (bins up to 50 %), 8 in the 3' half.
+        profile = pd.Series([1.0, 1.0, 3.0, 5.0], index=[25.0, 50.0, 75.0, 100.0])
+        self.assertAlmostEqual(genebody_coverage_bias(profile), 0.6)
+
+    def test_missing_without_usable_profile(self):
+        for profile in [
+            pd.Series(dtype=float),
+            pd.Series(0.0, index=GENEBODY_BINS),
+            pd.Series([0.5, np.nan], index=[50.0, 100.0]),
+            pd.Series([-0.5, 1.0], index=[50.0, 100.0]),
+            pd.Series([0.5, np.inf], index=[50.0, 100.0]),
+        ]:
+            with self.subTest(profile=profile.tolist()):
+                self.assertIs(genebody_coverage_bias(profile), pd.NA)
+
+
+class TestQortsGenebodyBiasParser(unittest.TestCase):
+    def _parse(self, content):
+        return qorts_genebody_bias_parser(file_object=StringIO(content), name=123)
+
+    def test_one_profile(self):
+        series = self._parse(genebody_report([0.0] * 30 + [0.1] * 10))
+
+        self.assertEqual(series.name, 123)
+        self.assertAlmostEqual(series["genebody_coverage_bias"], 1.0)
+
+    def test_missing_without_exactly_one_profile(self):
+        uniform = [1 / 40] * 40
+        for profiles in [[], [uniform, uniform]]:
+            with self.subTest(profile_count=len(profiles)):
+                series = self._parse(genebody_report(*profiles))
+                self.assertIs(series["genebody_coverage_bias"], pd.NA)
+
+    def test_missing_with_warning_if_file_cannot_be_parsed(self):
+        header = "Sample\t" + "\t".join(str(b) for b in GENEBODY_BINS)
+        uniform = "\t".join(["0.025"] * 40)
+        for case, content in {
+            "empty file": "",
+            "non-numeric bin": "Sample\t" + "\t".join(["x"] * 40) + f"\ns\t{uniform}\n",
+            "non-numeric value": f"{header}\ns\tabc\t" + "\t".join(["0.025"] * 39),
+            "single bin": "Sample\t100\ns\t1\n",
+        }.items():
+            with self.subTest(case=case):
+                with self.assertWarnsRegex(UserWarning, "sample 123"):
+                    series = self._parse(content)
+                self.assertEqual(series.name, 123)
+                self.assertIs(series["genebody_coverage_bias"], pd.NA)
+
+
+class TestQCTablesOptionalFiles(unittest.TestCase):
+    """Samples without the gene body coverage file get missing values."""
+
+    def setUp(self):
+        self.cache_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.cache_dir)
+        self.fetched_urls = []
+        self.data_mock = self._patch("_data", new_callable=PropertyMock)
+        self._patch("_samples", new_callable=PropertyMock).return_value = []
+        self._patch("_download_session")
+        self.urls_mock = self._patch("_get_data_urls")
+        self.urls_mock.side_effect = lambda uris: {uri: f"url/{uri}" for uri in uris}
+
+    def _patch(self, attribute, *args, **kwargs):
+        patcher = patch.object(QCTables, attribute, *args, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def _tables(self, reports, versions=None):
+        """Return QCTables of samples with the given gene body files.
+
+        :param reports: map of sample ids to the content of their gene body
+                        coverage file, ``None`` if their report has no such file
+        :param versions: map of sample ids to the MultiQC process version of
+                         their report, 1.27.0 for samples not in it
+        """
+        versions = versions or {}
+        data = []
+        for sample_id, report in reports.items():
+            datum = MagicMock()
+            datum.id = sample_id + 1000
+            datum.sample.id = sample_id
+            datum.process.version = versions.get(sample_id, "1.27.0")
+            datum.files.return_value = ["multiqc_data/multiqc_general_stats.txt"]
+            if report is not None:
+                datum.files.return_value.append(GENEBODY_FILE)
+            data.append(datum)
+        self.data_mock.return_value = data
+
+        async def fetch(tables, session, url):
+            self.fetched_urls.append(url)
+            data_id = int(url.split("/")[1])
+            return reports[data_id - 1000].encode()
+
+        self._patch("_fetch", fetch)
+        return QCTables(MagicMock(), cache_dir=self.cache_dir)
+
+    def test_samples_without_file_get_missing_values(self):
+        tables = self._tables(
+            {
+                1: genebody_report([0.0] * 20 + [0.05] * 20),
+                2: None,
+                3: genebody_report([1 / 40] * 40),
+            }
+        )
+
+        df = asyncio.run(tables._download_data(QCTables.GENEBODY_BIAS))
+
+        (uris,), _ = self.urls_mock.call_args
+        self.assertSetEqual(
+            set(uris), {f"1001/{GENEBODY_FILE}", f"1003/{GENEBODY_FILE}"}
+        )
+        self.assertListEqual(df.index.tolist(), [1, 2, 3])
+        self.assertEqual(df.index.name, "sample_id")
+        self.assertAlmostEqual(df.loc[1, "genebody_coverage_bias"], 1.0)
+        self.assertTrue(pd.isna(df.loc[2, "genebody_coverage_bias"]))
+        self.assertAlmostEqual(df.loc[3, "genebody_coverage_bias"], 0.0)
+
+    def test_malformed_file_does_not_fail_other_samples(self):
+        tables = self._tables({1: genebody_report([1 / 40] * 40), 2: ""})
+
+        with self.assertWarnsRegex(UserWarning, "sample 2"):
+            df = asyncio.run(tables._download_data(QCTables.GENEBODY_BIAS))
+
+        self.assertListEqual(df.index.tolist(), [1, 2])
+        self.assertAlmostEqual(df.loc[1, "genebody_coverage_bias"], 0.0)
+        self.assertTrue(pd.isna(df.loc[2, "genebody_coverage_bias"]))
+
+    def test_bias_is_missing_for_older_process_versions(self):
+        three_prime = genebody_report([0.0] * 20 + [0.05] * 20)
+        tables = self._tables(
+            {1: three_prime, 2: three_prime, 3: three_prime},
+            versions={1: "1.25.0", 2: "1.26.0", 3: "1.27.0"},
+        )
+
+        bias = asyncio.run(tables._download_data(QCTables.GENEBODY_BIAS))
+        profile = asyncio.run(tables._download_data(QCTables.QORTS_GENEBODY))
+
+        self.assertTrue(pd.isna(bias.loc[1, "genebody_coverage_bias"]))
+        self.assertTrue(pd.isna(bias.loc[2, "genebody_coverage_bias"]))
+        self.assertAlmostEqual(bias.loc[3, "genebody_coverage_bias"], 1.0)
+        # The profile of older versions is still reported, from the same files.
+        self.assertEqual(len(self.fetched_urls), 3)
+        self.assertFalse(profile.isna().any().any())
+
+    def test_file_is_downloaded_once_for_profile_and_bias(self):
+        tables = self._tables({1: genebody_report([1 / 40] * 40), 2: None})
+
+        asyncio.run(tables._download_data(QCTables.GENEBODY_BIAS))
+        profile = asyncio.run(tables._download_data(QCTables.QORTS_GENEBODY))
+
+        self.assertEqual(len(self.fetched_urls), 1)
+        self.assertListEqual(profile.columns.tolist(), GENEBODY_BINS)
+        self.assertListEqual(profile.index.tolist(), [1, 2])
+        self.assertTrue(profile.loc[2].isna().all())
+
+    def test_column_is_present_when_no_sample_has_file(self):
+        tables = self._tables({1: None, 2: None})
+
+        df = asyncio.run(tables._download_data(QCTables.GENEBODY_BIAS))
+
+        self.urls_mock.assert_not_called()
+        self.assertListEqual(df.columns.tolist(), ["genebody_coverage_bias"])
+        self.assertListEqual(df.index.tolist(), [1, 2])
+        self.assertTrue(df["genebody_coverage_bias"].isna().all())
+
+    @patch("resdk.tables.base.save_pickle")
+    @patch("resdk.tables.base.load_pickle", return_value=None)
+    def test_bias_is_float_column(self, load_mock, save_mock):
+        tables = self._tables({1: genebody_report([1 / 40] * 40), 2: None})
+
+        self.assertEqual(
+            str(tables.genebody_bias["genebody_coverage_bias"].dtype), "Float64"
+        )
+
+    @patch("resdk.tables.base.save_pickle")
+    @patch("resdk.tables.base.load_pickle", return_value=None)
+    def test_bias_is_float_column_without_files(self, load_mock, save_mock):
+        tables = self._tables({1: None, 2: None})
+
+        self.assertEqual(
+            str(tables.genebody_bias["genebody_coverage_bias"].dtype), "Float64"
+        )
