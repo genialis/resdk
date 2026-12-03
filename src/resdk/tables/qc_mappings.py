@@ -1069,3 +1069,12 @@ BOWTIE2_MAP = [
         "agg_func": "mean",
     },
 ]
+
+# Computed by ``mitochondrial_content_parser`` from the samtools idxstats file,
+# which has no column with this value. The entry sets only the column type.
+MITOCHONDRIAL_CONTENT_MAP = [
+    {
+        "slug": "mitochondrial_reads_percent",
+        "type": "Float64",
+    },
+]

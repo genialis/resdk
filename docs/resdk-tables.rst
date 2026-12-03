@@ -273,3 +273,9 @@ The individual sets of metrics can be accessed as attributes of the object::
     qt.wgs
     # ...
 
+The ``mitochondrial_reads_percent`` column of ``qt.rnaseq`` is the percentage of
+mapped read segments, as counted by ``samtools idxstats``, that are on the
+mitochondrial contig. The contig is recognized by its name: ``MT``, ``chrM``,
+``chrMT``, ``M`` or ``Mito``, in any letter case. If the genome has no such
+contig, the value is missing.
+

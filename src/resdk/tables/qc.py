@@ -35,6 +35,7 @@ from .qc_mappings import (
     MACS_POSTPEAK_MAP,
     MACS_PREPEAK_MAP,
     MACS_SUMMARY_MAP,
+    MITOCHONDRIAL_CONTENT_MAP,
     PICARD_ALIGNMENT_MAP,
     PICARD_DUPS_MAP,
     PICARD_INSERT_SIZE_MAP,
@@ -63,6 +64,11 @@ MQC_CLEANED_SFXS = [
     ".rRNA",
     "fastqgz",
 ]
+
+# Lowercase names of the mitochondrial contig in common genome assemblies:
+# ``MT`` (Ensembl vertebrates), ``chrM`` (UCSC and GENCODE), ``Mito`` (Ensembl
+# Saccharomyces cerevisiae). Contig names are compared case-insensitively.
+MITOCHONDRIAL_CONTIGS = {"mt", "chrm", "chrmt", "m", "mito"}
 
 
 def _filter_and_rename_columns(df, column_map):
@@ -323,6 +329,31 @@ def samtools_idxstats_parser(file_object, name, **kwargs):
     return series
 
 
+def mitochondrial_content_parser(file_object, name, **kwargs):
+    """Compute the mitochondrial content from a samtools idxstats file.
+
+    The content is the percentage of mapped read segments that samtools
+    idxstats counts on the mitochondrial contig (see ``MITOCHONDRIAL_CONTIGS``)
+    out of the mapped read segments on all contigs. It is missing if the
+    alignment has no mitochondrial contig or no mapped read segments.
+    """
+    idxstats = samtools_idxstats_parser(file_object, name)
+
+    if idxstats.empty:
+        return pd.Series(name=name)
+
+    mapped = idxstats.xs("mapped_segments", level=1).astype(int)
+    is_mitochondrial = mapped.index.str.lower().isin(MITOCHONDRIAL_CONTIGS)
+    total = mapped.sum()
+
+    if is_mitochondrial.any() and total > 0:
+        percent = 100 * mapped[is_mitochondrial].sum() / total
+    else:
+        percent = pd.NA
+
+    return pd.Series({"mitochondrial_reads_percent": percent}, name=name)
+
+
 def qorts_genebody_parser(file_object, name, **kwargs):
     """Parse QoRTs genebody coverage file."""
 
@@ -379,6 +410,7 @@ class QCTables(BaseTables):
     PICARD_INSERT_SIZE_METRICS = "picard_insert_size_metrics"
     PICARD_METHYLATION_METRICS = "picard_methylation_metrics"
     SAMTOOLS_IDXSTATS = "samtools_idxstats"
+    MITOCHONDRIAL_CONTENT = "mitochondrial_content"
     SAMTOOLS_FLAGSTAT = "samtools_flagstat"
     QORTS_SUMMARY = "qorts_summary"
     QORTS_GENEBODY = "qorts_genebody"
@@ -507,6 +539,12 @@ class QCTables(BaseTables):
             "parser": samtools_idxstats_parser,
             "column_map": [],
             "groups": [],
+        },
+        MITOCHONDRIAL_CONTENT: {
+            "file": "multiqc_data/multiqc_samtools_idxstats.txt",
+            "parser": mitochondrial_content_parser,
+            "column_map": MITOCHONDRIAL_CONTENT_MAP,
+            "groups": [RNASEQ_GROUP],
         },
         SAMTOOLS_FLAGSTAT: {
             "file": "multiqc_data/multiqc_samtools_flagstat.txt",

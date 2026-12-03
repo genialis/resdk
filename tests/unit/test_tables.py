@@ -22,6 +22,7 @@ from resdk.tables.qc import (
     _mate_file_groups,
     general_multiqc_parser,
     macs_prepeak_parser,
+    mitochondrial_content_parser,
 )
 
 from .utils import server_resource
@@ -758,6 +759,37 @@ class TestFragmentCounts(unittest.TestCase):
             fastq_names_per_mate=[["sampleB_L001", "sampleB_L002"]],
         )
         self.assertEqual(series["estimated_fragment_count_raw"], 10_000_000)
+
+
+class TestMitochondrialContentParser(unittest.TestCase):
+    def _parse(self, contigs):
+        # MultiQC writes one column per contig with "[mapped segments, length]".
+        header = "\t".join(["Sample"] + [contig for contig, _ in contigs])
+        row = "\t".join(["sampleA"] + [f"[{mapped}, 1000]" for _, mapped in contigs])
+        return mitochondrial_content_parser(
+            file_object=StringIO(f"{header}\n{row}"), name=123
+        )
+
+    def test_ensembl_contig_names(self):
+        series = self._parse([("1", 600), ("X", 300), ("MT", 100), ("*", 0)])
+
+        self.assertEqual(series.name, 123)
+        self.assertAlmostEqual(series["mitochondrial_reads_percent"], 10.0)
+
+    def test_ucsc_contig_names(self):
+        series = self._parse([("chr1", 750), ("chrM", 250)])
+
+        self.assertAlmostEqual(series["mitochondrial_reads_percent"], 25.0)
+
+    def test_no_mitochondrial_contig_is_missing(self):
+        series = self._parse([("chr1", 750), ("chr2", 250)])
+
+        self.assertTrue(pd.isna(series["mitochondrial_reads_percent"]))
+
+    def test_no_mapped_segments_is_missing(self):
+        series = self._parse([("chr1", 0), ("chrM", 0)])
+
+        self.assertTrue(pd.isna(series["mitochondrial_reads_percent"]))
 
 
 class TestMacsPrepeakParser(unittest.TestCase):
