@@ -4,6 +4,18 @@ Change Log
 
 All notable changes to this project are documented in this file.
 
+==========
+Unreleased
+==========
+
+Added
+-----
+- Add the ``mitochondrial_reads_percent`` column to the ``QCTables``
+  ``rnaseq`` output: the percentage of mapped read segments on the
+  mitochondrial contig, computed from the samtools idxstats report. It is
+  also available as ``QCTables.mitochondrial_content``
+
+
 ===================
 23.0.0 - 2026-11-30
 ===================

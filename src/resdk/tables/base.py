@@ -613,6 +613,9 @@ class BaseTables(abc.ABC):
         Therefore we split the uris in smaller chunks, namely
         EXP_ASYNC_CHUNK_SIZE.
 
+        A data object for which :meth:`_get_data_uri` returns ``None`` is not
+        downloaded.
+
         :param data_type: data type
         :return: table assembled by :meth:`_merge_parsed`
         """
@@ -626,10 +629,15 @@ class BaseTables(abc.ABC):
         ):
             data_subset = self._data[i : i + EXP_ASYNC_CHUNK_SIZE]
 
-            # Mapping from file uri to sample id
-            uri_to_id = {
-                self._get_data_uri(d, data_type): d.sample.id for d in data_subset
-            }
+            # Mapping from file uri to sample id. A data object without a uri
+            # has no file for this data type and is left out of the table.
+            uri_to_id = {}
+            for d in data_subset:
+                uri = self._get_data_uri(d, data_type)
+                if uri is not None:
+                    uri_to_id[uri] = d.sample.id
+            if not uri_to_id:
+                continue
 
             source_urls = self._get_data_urls(uri_to_id.keys())
             urls_ids = [(url, uri_to_id[uri]) for uri, url in source_urls.items()]
