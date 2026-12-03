@@ -28,6 +28,7 @@ from resdk.resources import Collection, Data
 from .base import BaseTables
 from .qc_mappings import (
     BOWTIE2_MAP,
+    GENEBODY_BIAS_MAP,
     GENERAL_ALIGNMENT_MAP,
     GENERAL_FASTQ_MAP,
     GENERAL_QC_MAP,
@@ -339,6 +340,40 @@ def qorts_genebody_parser(file_object, name, **kwargs):
     return series
 
 
+def genebody_coverage_bias(profile: pd.Series):
+    """Return the 5' to 3' bias of a gene body coverage profile.
+
+    The bias is the share of coverage in the 3' half of the gene body minus
+    the share in the 5' half. It ranges from -1 to 1: 0 means balanced
+    coverage, positive values mean more coverage toward the 3' end and
+    negative values more toward the 5' end.
+
+    The value is missing if the profile is empty, has missing values or has
+    no coverage.
+
+    :param profile: coverage of each gene body bin, indexed by the upper bound
+                    of the bin in percent of the gene body length (5' -> 3')
+    """
+    total = profile.sum()
+    if profile.empty or profile.isna().any() or not total > 0:
+        return pd.NA
+    share = profile / total
+    return share[share.index > 50].sum() - share[share.index <= 50].sum()
+
+
+def qorts_genebody_bias_parser(file_object, name, **kwargs):
+    """Parse QoRTs genebody coverage file into its 5' to 3' bias.
+
+    The bias is missing if the file does not hold exactly one profile, see
+    :func:`genebody_coverage_bias`.
+    """
+    profile = qorts_genebody_parser(file_object, name)
+    bias = pd.NA
+    if isinstance(profile, pd.Series):
+        bias = genebody_coverage_bias(profile)
+    return pd.Series({"genebody_coverage_bias": bias}, name=name)
+
+
 class QCTables(BaseTables):
     """A helper class to fetch collection's QC data.
 
@@ -382,6 +417,7 @@ class QCTables(BaseTables):
     SAMTOOLS_FLAGSTAT = "samtools_flagstat"
     QORTS_SUMMARY = "qorts_summary"
     QORTS_GENEBODY = "qorts_genebody"
+    GENEBODY_BIAS = "genebody_bias"
     BOWTIE2_SUMMARY = "bowtie2_summary"
 
     # Data groups:
@@ -520,11 +556,23 @@ class QCTables(BaseTables):
             "column_map": QORTS_SUMMARY_MAP,
             "groups": [],
         },
+        # Optional data types have a file that only some MultiQC reports
+        # include. Samples without the file get missing values. The gene body
+        # coverage file is made only by RNA-seq workflows that run QoRTs,
+        # starting with MultiQC process version 1.23.0.
         QORTS_GENEBODY: {
             "file": "multiqc_data/multiqc_genebody_qc.txt",
             "parser": qorts_genebody_parser,
             "column_map": [],
             "groups": [],
+            "optional": True,
+        },
+        GENEBODY_BIAS: {
+            "file": "multiqc_data/multiqc_genebody_qc.txt",
+            "parser": qorts_genebody_bias_parser,
+            "column_map": GENEBODY_BIAS_MAP,
+            "groups": [RNASEQ_GROUP],
+            "optional": True,
         },
         BOWTIE2_SUMMARY: {
             "file": "multiqc_data/multiqc_bowtie2.txt",
@@ -630,22 +678,44 @@ class QCTables(BaseTables):
 
         When the file backing ``data_type`` was already downloaded for another
         data type, it is parsed from memory and no request is made at all.
+
+        The table of an optional data type has a row for every sample, and
+        all of its mapped columns, even if only some or none of the samples
+        have the file.
         """
         if data_type == self.GENERAL_FASTQ:
             self._mate_fastq_groups()
 
         report_file = self.DATA_TYPES[data_type]["file"]
         if raw_reports := self._raw_reports.get(report_file):
-            return self._parse_raw_reports(data_type, raw_reports)
+            df = self._parse_raw_reports(data_type, raw_reports)
+        else:
+            try:
+                df = await super()._download_data(data_type)
+            except BaseException:
+                # Keep only content of files that were downloaded in full, so
+                # that a failed download leaves nothing behind, just as it does
+                # for the tables themselves.
+                self._raw_reports.pop(report_file, None)
+                raise
 
-        try:
-            return await super()._download_data(data_type)
-        except BaseException:
-            # Keep only content of files that were downloaded in full, so that
-            # a failed download leaves nothing behind, just as it does for the
-            # tables themselves.
-            self._raw_reports.pop(report_file, None)
-            raise
+        if self.DATA_TYPES[data_type].get("optional"):
+            df = self._reindex_optional(df, data_type)
+        return df
+
+    def _reindex_optional(self, df: pd.DataFrame, data_type: str) -> pd.DataFrame:
+        """Add missing rows for samples without the file of ``data_type``.
+
+        The mapped columns are added as well, so that they are present even
+        when no sample has the file.
+        """
+        sample_ids = sorted(data_obj.sample.id for data_obj in self._data)
+        df = df.reindex(sample_ids)
+        df.index.name = "sample_id"
+        for column in self.DATA_TYPES[data_type]["column_map"]:
+            if column["slug"] not in df.columns:
+                df[column["slug"]] = pd.NA
+        return df
 
     async def _download_file(self, url, session, sample_id, data_type):
         """Download a single report file and parse it.
@@ -705,8 +775,12 @@ class QCTables(BaseTables):
             fastq_names_per_mate=fastq_names_per_mate,
         )
 
-    def _get_data_uri(self, data: Data, data_type: str) -> str:
-        """Get the file path based on data type."""
+    def _get_data_uri(self, data: Data, data_type: str) -> Optional[str]:
+        """Get the file path based on data type.
+
+        Return ``None`` if the file of an optional data type is not in the
+        report, so that the sample is skipped instead of failing the download.
+        """
         if data_type not in self.DATA_TYPES:
             raise ValueError(f"Unknown data type: {data_type}")
 
@@ -719,6 +793,8 @@ class QCTables(BaseTables):
             target_fn2 = target_fn.replace(suffix, f"-plot{suffix}")
             if target_fn2 in files:
                 return f"{data.id}/{target_fn2}"
+            if self.DATA_TYPES[data_type].get("optional"):
+                return None
 
         return f"{data.id}/{target_fn}"
 
