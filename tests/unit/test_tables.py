@@ -1,9 +1,10 @@
 import asyncio
+import gzip
 import shutil
 import tempfile
 import unittest
 from datetime import datetime
-from io import StringIO
+from io import BytesIO, StringIO
 from time import sleep, time
 
 import aiohttp
@@ -19,9 +20,13 @@ from resdk.resources import AnnotationField, AnnotationValue, Sample
 from resdk.tables import RNATables
 from resdk.tables.base import BaseTables
 from resdk.tables.qc import (
+    QCTables,
     _mate_file_groups,
     general_multiqc_parser,
+    histone_counts_percent,
+    histone_gene_ids,
     macs_prepeak_parser,
+    raw_counts_parser,
 )
 
 from .utils import server_resource
@@ -443,8 +448,8 @@ class TestTables(unittest.TestCase):
             file_url = ct._get_data_uri(self.data, RNATables.EXP)
 
     @patch("resdk.tables.base.cache_dir_resdk", MagicMock(return_value="/tmp/resdk/"))
-    @patch("resdk.tables.rna.load_pickle")
-    @patch("resdk.tables.rna.save_pickle")
+    @patch("resdk.tables.base.load_pickle")
+    @patch("resdk.tables.base.save_pickle")
     @patch.object(RNATables, "_download_mapping")
     def test_mapping(self, download_mock, save_mock, load_mock):
         load_mock.return_value = None
@@ -758,6 +763,111 @@ class TestFragmentCounts(unittest.TestCase):
             fastq_names_per_mate=[["sampleB_L001", "sampleB_L002"]],
         )
         self.assertEqual(series["estimated_fragment_count_raw"], 10_000_000)
+
+
+class TestHistoneContent(unittest.TestCase):
+    def test_histone_gene_ids(self):
+        symbols = {
+            "ENSG1": "H2AC1",
+            "ENSG2": "H1-4",
+            "ENSG3": "H4C16",
+            # Replacement histones have polyadenylated mRNAs.
+            "ENSG4": "H3-3A",
+            "ENSG5": "H1-0",
+            "ENSG6": "H2AZ1",
+            # Pseudogene
+            "ENSG7": "H2AC2P",
+            "ENSG8": "GAPDH",
+            # No symbol in the knowledge base
+            "ENSG9": np.nan,
+        }
+
+        self.assertSetEqual(histone_gene_ids(symbols), {"ENSG1", "ENSG2", "ENSG3"})
+
+    def test_percent_of_all_counts(self):
+        counts = pd.Series([10, 20, 5, 100, 115], index=list("ABCDE"))
+
+        self.assertAlmostEqual(histone_counts_percent(counts, {"A", "B", "C"}), 14.0)
+
+    def test_missing_without_counts(self):
+        counts = pd.Series([0, 0], index=["A", "B"])
+
+        self.assertTrue(pd.isna(histone_counts_percent(counts, {"A"})))
+
+    def test_missing_without_histone_genes(self):
+        counts = pd.Series([10, 20], index=["A", "B"])
+
+        self.assertTrue(pd.isna(histone_counts_percent(counts, {"C"})))
+
+    def test_raw_counts_parser(self):
+        content = gzip.compress(b"Gene\tExpression\nENSG1\t10\nENSG2\t0\n")
+
+        counts = raw_counts_parser(BytesIO(content), name=123)
+
+        self.assertEqual(counts.name, 123)
+        self.assertDictEqual(counts.to_dict(), {"ENSG1": 10, "ENSG2": 0})
+
+
+class TestQCTablesHistoneContent(unittest.TestCase):
+    def setUp(self):
+        self.cache_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.cache_dir)
+
+        def multiqc(sample_id):
+            data = MagicMock()
+            data.sample.id = sample_id
+            return data
+
+        human = {"species": "Homo sapiens", "source": "ENSEMBL"}
+        self.expressions = {
+            1: (11, {**human, "rc": {"file": "s1_rc.tab.gz"}}),
+            2: (
+                12,
+                {"species": "Mus musculus", "source": "ENSEMBL", "rc": {"file": "x"}},
+            ),
+            # An expression object without raw counts
+            3: (13, human),
+            # Sample 4 has no expression object.
+        }
+        self.multiqc_data = [multiqc(sample_id) for sample_id in [1, 2, 3, 4]]
+
+    @patch.object(QCTables, "_fetch")
+    @patch.object(QCTables, "_get_data_urls")
+    @patch.object(QCTables, "_mapping")
+    @patch.object(QCTables, "_oldest_inputs")
+    @patch.object(QCTables, "_data", new_callable=PropertyMock)
+    def test_download_histone_content(
+        self, data_mock, inputs_mock, mapping_mock, urls_mock, fetch_mock
+    ):
+        data_mock.return_value = self.multiqc_data
+        inputs_mock.return_value = self.expressions
+        mapping_mock.return_value = {"G1": "H2AC1", "G2": "H3-3A", "G3": "H4C1"}
+        urls_mock.side_effect = lambda uris: {uri: f"https://s3/{uri}" for uri in uris}
+        fetch_mock.return_value = gzip.compress(
+            b"Gene\tExpression\nG1\t10\nG2\t20\nG3\t5\nG4\t215\n"
+        )
+
+        qt = QCTables(MagicMock(), cache_dir=self.cache_dir)
+        df = asyncio.run(qt._download_data(QCTables.HISTONE_CONTENT))
+
+        inputs_mock.assert_called_once_with("data:expression:")
+        # Only the human sample with raw counts is downloaded.
+        self.assertListEqual(list(urls_mock.call_args.args[0]), ["11/s1_rc.tab.gz"])
+        fetch_mock.assert_called_once()
+        mapping_mock.assert_called_once_with(
+            ["G1", "G2", "G3", "G4"], "ENSEMBL", "Homo sapiens"
+        )
+        self.assertListEqual(df.columns.tolist(), ["histone_counts_percent"])
+        self.assertListEqual(df.index.tolist(), [1, 2, 3, 4])
+        # H2AC1 and H4C1 out of 250 counts
+        self.assertAlmostEqual(df.loc[1, "histone_counts_percent"], 6.0)
+        self.assertTrue(df.loc[[2, 3, 4], "histone_counts_percent"].isna().all())
+
+    def test_rnaseq_group_includes_histone_content(self):
+        self.assertIn(
+            QCTables.RNASEQ_GROUP,
+            QCTables.DATA_TYPES[QCTables.HISTONE_CONTENT]["groups"],
+        )
 
 
 class TestMacsPrepeakParser(unittest.TestCase):

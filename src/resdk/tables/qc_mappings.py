@@ -1069,3 +1069,12 @@ BOWTIE2_MAP = [
         "agg_func": "mean",
     },
 ]
+
+# Computed by ``QCTables`` from the raw counts of the expression object, which
+# MultiQC does not report. The entry sets only the column type.
+HISTONE_CONTENT_MAP = [
+    {
+        "slug": "histone_counts_percent",
+        "type": "Float64",
+    },
+]

@@ -35,6 +35,8 @@ from resdk.utils.table_cache import cache_dir_resdk, load_pickle, save_pickle
 
 # See _download_data function for in-depth explanation of this.
 EXP_ASYNC_CHUNK_SIZE = 50
+# Number of gene IDs per knowledge base request.
+MAPPING_CHUNK_SIZE = 1000
 #: Redirects a table download follows, e.g. to a pre-signed storage URL.
 MAX_DOWNLOAD_REDIRECTS = 10
 
@@ -514,6 +516,43 @@ class BaseTables(abc.ABC):
 
         return uri_to_url
 
+    def _mapping(self, ids: List[str], source: str, species: str) -> Dict[str, str]:
+        """Fetch and cache gene mapping."""
+        mapping_cache = os.path.join(self.cache_dir, f"{source}_{species}.pickle")
+        mapping = load_pickle(mapping_cache)
+        if mapping is None:
+            mapping = {}
+
+        # download only the genes that are not in cache
+        diff = list(set(ids) - set(mapping.keys()))
+        if diff:
+            diff_mapping = self._download_mapping(diff, source, species)
+            mapping.update(diff_mapping)
+            save_pickle(mapping, mapping_cache, override=True)
+        return mapping
+
+    def _download_mapping(
+        self, ids: List[str], source: str, species: str
+    ) -> Dict[str, str]:
+        """Download gene mapping."""
+        sublists = [
+            ids[i : i + MAPPING_CHUNK_SIZE]
+            for i in range(0, len(ids), MAPPING_CHUNK_SIZE)
+        ]
+        mapping = {}
+        for sublist in self.tqdm(
+            sublists,
+            desc="Downloading gene mapping",
+            ncols=100,
+            file=open(os.devnull, "w") if self.progress_callable else None,
+            callable=self.progress_callable,
+        ):
+            features = self.resolwe.feature.filter(
+                source=source, species=species, feature_id__in=sublist
+            )
+            mapping.update({f.feature_id: f.name for f in features})
+        return mapping
+
     @abc.abstractmethod
     def _parse_file(self, file_obj, sample_id, data_type):
         """Parse file object of a single sample.
@@ -597,6 +636,27 @@ class BaseTables(abc.ABC):
         with BytesIO(content) as f:
             return self._parse_file(f, sample_id, data_type)
 
+    async def _download_chunk(self, uri_to_id: dict, data_type: str) -> list:
+        """Download and parse the files of one chunk of samples.
+
+        :param uri_to_id: map of file uris to sample ids, at most
+                          ``EXP_ASYNC_CHUNK_SIZE`` items so that the signed
+                          urls do not expire before they are downloaded
+        :param data_type: data type, passed to :meth:`_parse_file`
+        :return: list of parsed files, see :meth:`_parse_file`
+        """
+        source_urls = self._get_data_urls(uri_to_id.keys())
+        urls_ids = [(url, uri_to_id[uri]) for uri, url in source_urls.items()]
+
+        # Credentials are attached per request in _fetch, and only for the
+        # Resolwe origin (see _request_headers).
+        async with self._download_session() as session:
+            futures = [
+                self._download_file(url, session, id_, data_type)
+                for url, id_ in urls_ids
+            ]
+            return await asyncio.gather(*futures)
+
     async def _download_data(self, data_type: str) -> pd.DataFrame:
         """Download data files and merge them into a pandas DataFrame.
 
@@ -630,17 +690,6 @@ class BaseTables(abc.ABC):
             uri_to_id = {
                 self._get_data_uri(d, data_type): d.sample.id for d in data_subset
             }
-
-            source_urls = self._get_data_urls(uri_to_id.keys())
-            urls_ids = [(url, uri_to_id[uri]) for uri, url in source_urls.items()]
-
-            # Credentials are attached per request in _fetch, and only for the
-            # Resolwe origin (see _request_headers).
-            async with self._download_session() as session:
-                futures = [
-                    self._download_file(url, session, id_, data_type)
-                    for url, id_ in urls_ids
-                ]
-                parsed.extend(await asyncio.gather(*futures))
+            parsed.extend(await self._download_chunk(uri_to_id, data_type))
 
         return self._merge_parsed(parsed)

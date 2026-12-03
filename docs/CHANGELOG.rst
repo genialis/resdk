@@ -4,6 +4,17 @@ Change Log
 
 All notable changes to this project are documented in this file.
 
+==========
+Unreleased
+==========
+
+Added
+-----
+- Add the ``histone_counts_percent`` column to the ``QCTables`` ``rnaseq``
+  output: the percentage of raw counts on replication-dependent histone genes,
+  for human samples. It is also available as ``QCTables.histone_content``
+
+
 ===================
 23.0.0 - 2026-11-30
 ===================

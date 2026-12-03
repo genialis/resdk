@@ -273,3 +273,15 @@ The individual sets of metrics can be accessed as attributes of the object::
     qt.wgs
     # ...
 
+The ``histone_counts_percent`` column of ``qt.rnaseq`` is the percentage of raw
+counts on replication-dependent histone genes. These mRNAs have no poly(A) tail,
+so a high value points to a total RNA or ribo-depleted library rather than
+poly(A) selection. The counts come from the expression object of each sample's
+RNA-seq workflow, so the first load downloads one count file per sample.
+
+The value is computed for human samples only. The genes are matched by their
+current HGNC symbols: ``H1-1`` to ``H1-6``, ``H2AC*``, ``H2BC*``, ``H3C*`` and
+``H4C*``. Histone genes have similar sequences, and featureCounts does not count
+reads that map to several genes, so the value is a lower bound. Use it to compare
+samples processed the same way.
+
