@@ -332,17 +332,30 @@ def samtools_idxstats_parser(file_object, name, **kwargs):
 def mitochondrial_content_parser(file_object, name, **kwargs):
     """Compute the mitochondrial content from a samtools idxstats file.
 
-    The content is the percentage of mapped read segments that samtools
-    idxstats counts on the mitochondrial contig (see ``MITOCHONDRIAL_CONTIGS``)
-    out of the mapped read segments on all contigs. It is missing if the
-    alignment has no mitochondrial contig or no mapped read segments.
+    MultiQC writes the file with one row per sample and one column per contig,
+    and each cell holds ``[mapped read segments, contig length]``. The content
+    is the percentage of mapped read segments that samtools idxstats counts on
+    the mitochondrial contig (see ``MITOCHONDRIAL_CONTIGS``) out of the mapped
+    read segments on all contigs. It is missing if the alignment has no
+    mitochondrial contig or no mapped read segments.
+
+    samtools idxstats counts alignment records: a read that maps to several
+    loci is counted once per alignment, and the two mates of a read pair are
+    counted separately. The content is therefore not exactly the percentage of
+    mapped reads.
+
+    :raises ValueError: if the file does not hold exactly one sample or a cell
+        is not in the above format
     """
-    idxstats = samtools_idxstats_parser(file_object, name)
+    df = pd.read_csv(file_object, sep="\t", index_col=0, dtype=str)
+    if len(df) != 1:
+        raise ValueError(f"Expected one sample in the file, found {len(df)}.")
 
-    if idxstats.empty:
-        return pd.Series(name=name)
+    mapped = df.iloc[0].str.extract(r"^\[\s*(\d+)\s*,\s*\d+\s*\]$", expand=False)
+    if mapped.isna().any():
+        raise ValueError("Expected each cell to be [mapped segments, length].")
 
-    mapped = idxstats.xs("mapped_segments", level=1).astype(int)
+    mapped = mapped.astype(int)
     is_mitochondrial = mapped.index.str.lower().isin(MITOCHONDRIAL_CONTIGS)
     total = mapped.sum()
 
@@ -433,6 +446,8 @@ class QCTables(BaseTables):
     # Not all data types have column mappings, some retain the original column names.
     # This is especially important for data types where column names may vary between samples,
     # e.g. samtools idxstats column names are based on contig names in the alignment index file.
+    # A data type with "best_effort" set leaves the values of a sample empty, with a warning,
+    # when its file is missing from the report or cannot be parsed.
     DATA_TYPES = {
         SAMPLE_INFO: {
             "file": "multiqc_data/multiqc_sample_info.txt",
@@ -545,6 +560,10 @@ class QCTables(BaseTables):
             "parser": mitochondrial_content_parser,
             "column_map": MITOCHONDRIAL_CONTENT_MAP,
             "groups": [RNASEQ_GROUP],
+            # Older MultiQC reports may lack the file or hold it in another
+            # format. Such samples get empty values instead of failing the
+            # rnaseq group, which did not need the file before.
+            "best_effort": True,
         },
         SAMTOOLS_FLAGSTAT: {
             "file": "multiqc_data/multiqc_samtools_flagstat.txt",
@@ -674,16 +693,42 @@ class QCTables(BaseTables):
 
         report_file = self.DATA_TYPES[data_type]["file"]
         if raw_reports := self._raw_reports.get(report_file):
-            return self._parse_raw_reports(data_type, raw_reports)
+            df = self._parse_raw_reports(data_type, raw_reports)
+        else:
+            try:
+                df = await super()._download_data(data_type)
+            except BaseException:
+                # Keep only content of files that were downloaded in full, so
+                # that a failed download leaves nothing behind, just as it does
+                # for the tables themselves.
+                self._raw_reports.pop(report_file, None)
+                raise
 
-        try:
-            return await super()._download_data(data_type)
-        except BaseException:
-            # Keep only content of files that were downloaded in full, so that
-            # a failed download leaves nothing behind, just as it does for the
-            # tables themselves.
-            self._raw_reports.pop(report_file, None)
-            raise
+        if self.DATA_TYPES[data_type].get("best_effort"):
+            df = self._fill_left_out_samples(df, data_type)
+        return df
+
+    def _fill_left_out_samples(self, df: pd.DataFrame, data_type: str) -> pd.DataFrame:
+        """Give empty values to the samples left out of a best-effort table.
+
+        A sample is left out if its report has no file for ``data_type`` or the
+        file cannot be parsed. Warn once about all such samples. Every column
+        of the column map is kept, even if no sample has a value in it.
+        """
+        sample_ids = sorted(d.sample.id for d in self._data)
+        left_out = sorted(set(sample_ids) - set(df.index))
+        if left_out:
+            warnings.warn(
+                f"The {self.DATA_TYPES[data_type]['file']} file is missing from "
+                "the MultiQC report or cannot be parsed for samples "
+                f"{left_out}; their {data_type} values are left empty.",
+                UserWarning,
+            )
+
+        columns = [
+            column["slug"] for column in self.DATA_TYPES[data_type]["column_map"]
+        ]
+        return df.reindex(index=pd.Index(sample_ids, name="sample_id"), columns=columns)
 
     async def _download_file(self, url, session, sample_id, data_type):
         """Download a single report file and parse it.
@@ -717,8 +762,22 @@ class QCTables(BaseTables):
 
         return self._merge_parsed(parsed)
 
+    def _merge_parsed(self, parsed: list) -> pd.DataFrame:
+        """Merge per-sample parsed objects, leaving out unparsable files.
+
+        ``_parse_file`` returns ``None`` for a file of a best-effort data type
+        that cannot be parsed.
+        """
+        parsed = [series for series in parsed if series is not None]
+        if not parsed:
+            return pd.DataFrame(index=pd.Index([], name="sample_id"))
+        return super()._merge_parsed(parsed)
+
     def _parse_file(self, file_obj, sample_id, data_type):
-        """Parse file object and return one DataFrame line."""
+        """Parse file object and return one DataFrame line.
+
+        Return ``None`` if the file of a best-effort data type cannot be parsed.
+        """
         if data_type not in self.DATA_TYPES:
             raise ValueError(f"Unknown data type: {data_type}")
 
@@ -736,15 +795,23 @@ class QCTables(BaseTables):
         if data_type == self.GENERAL_FASTQ:
             fastq_names_per_mate = self._mate_fastq_groups().get(sample_id)
 
-        return self.DATA_TYPES[data_type]["parser"](
-            file_object=file_obj,
-            name=sample_id,
-            column_map=self.DATA_TYPES[data_type]["column_map"],
-            fastq_names_per_mate=fastq_names_per_mate,
-        )
+        try:
+            return self.DATA_TYPES[data_type]["parser"](
+                file_object=file_obj,
+                name=sample_id,
+                column_map=self.DATA_TYPES[data_type]["column_map"],
+                fastq_names_per_mate=fastq_names_per_mate,
+            )
+        except ValueError:
+            if self.DATA_TYPES[data_type].get("best_effort"):
+                return None
+            raise
 
-    def _get_data_uri(self, data: Data, data_type: str) -> str:
-        """Get the file path based on data type."""
+    def _get_data_uri(self, data: Data, data_type: str) -> Optional[str]:
+        """Get the file path based on data type.
+
+        Return ``None`` if the report has no file for a best-effort data type.
+        """
         if data_type not in self.DATA_TYPES:
             raise ValueError(f"Unknown data type: {data_type}")
 
@@ -757,6 +824,8 @@ class QCTables(BaseTables):
             target_fn2 = target_fn.replace(suffix, f"-plot{suffix}")
             if target_fn2 in files:
                 return f"{data.id}/{target_fn2}"
+            if self.DATA_TYPES[data_type].get("best_effort"):
+                return None
 
         return f"{data.id}/{target_fn}"
 

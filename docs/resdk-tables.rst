@@ -279,3 +279,13 @@ mitochondrial contig. The contig is recognized by its name: ``MT``, ``chrM``,
 ``chrMT``, ``M`` or ``Mito``, in any letter case. If the genome has no such
 contig, the value is missing.
 
+``samtools idxstats`` counts alignments, not reads: a read that maps to several
+loci is counted once for each alignment, and the two mates of a read pair are
+counted separately. The value is therefore not exactly the percentage of mapped
+reads. In the ``bbduk_salmon_qc`` workflow it is computed from the alignment of
+the downsampled reads that the workflow makes for quality control.
+
+If the MultiQC report of a sample has no ``samtools idxstats`` file, or the file
+is in a format that ``QCTables`` does not recognize, the value is missing and a
+warning lists the affected samples.
+
