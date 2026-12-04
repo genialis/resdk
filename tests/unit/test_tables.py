@@ -822,17 +822,19 @@ class TestQCTablesAttributes(unittest.TestCase):
 
         self.assertEqual(annotated_tables, set(QCTables.DATA_TYPES) | groups)
 
+    def test_annotated_tables_have_no_class_value(self):
+        # A class attribute would be found before __getattr__ is called.
+        with_value = {
+            name for name in QCTables.__annotations__ if hasattr(QCTables, name)
+        }
+
+        self.assertEqual(with_value, set())
+
     @patch.object(QCTables, "_load_fetch")
     @patch.object(QCTables, "_fetch_group")
     def test_annotated_tables_are_served_by_getattr(
         self, fetch_group_mock, load_fetch_mock
     ):
-        # A class attribute would be found before __getattr__ is called.
-        self.assertIn("rnaseq", QCTables.__annotations__)
-        self.assertNotIn("rnaseq", vars(QCTables))
-        self.assertIn("general_fastq", QCTables.__annotations__)
-        self.assertNotIn("general_fastq", vars(QCTables))
-
         tables = QCTables(MagicMock(), cache_dir=self.cache_dir)
 
         self.assertIs(tables.rnaseq, fetch_group_mock.return_value)
