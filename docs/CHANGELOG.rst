@@ -19,6 +19,9 @@ Added
   body minus the share in the 5' half. It is also available as
   ``QCTables.genebody_bias``. It is missing for reports made by MultiQC
   process versions older than 1.27.0
+- Annotate the ``QCTables`` data types and groups, such as ``general_fastq``
+  and ``rnaseq``, as ``pandas.DataFrame``, so that editors and type checkers
+  can autocomplete them
 
 Fixed
 -----

@@ -1,4 +1,7 @@
+import ast
 import asyncio
+import inspect
+import re
 import shutil
 import tempfile
 import unittest
@@ -1114,3 +1117,67 @@ class TestQCTablesOptionalFiles(unittest.TestCase):
         self.assertEqual(
             str(tables.genebody_bias["genebody_coverage_bias"].dtype), "Float64"
         )
+
+
+class TestQCTablesAttributes(unittest.TestCase):
+    def setUp(self):
+        self.cache_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.cache_dir)
+
+    def test_every_data_type_and_group_is_annotated(self):
+        groups = {
+            group for data in QCTables.DATA_TYPES.values() for group in data["groups"]
+        }
+        annotated_tables = {
+            name
+            for name, annotation in QCTables.__annotations__.items()
+            if annotation is pd.DataFrame
+        }
+
+        self.assertEqual(annotated_tables, set(QCTables.DATA_TYPES) | groups)
+
+    def test_group_docstrings_list_their_data_types(self):
+        # Attribute docstrings are not kept at runtime, so read them from source.
+        class_def = ast.parse(inspect.getsource(QCTables)).body[0]
+        docstrings = {
+            node.target.id: next_node.value.value
+            for node, next_node in zip(class_def.body, class_def.body[1:])
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(next_node, ast.Expr)
+            and isinstance(next_node.value, ast.Constant)
+        }
+        groups = {
+            group for data in QCTables.DATA_TYPES.values() for group in data["groups"]
+        }
+
+        for group in groups:
+            with self.subTest(group=group):
+                expected = {
+                    name
+                    for name, data in QCTables.DATA_TYPES.items()
+                    if group in data["groups"]
+                }
+                listed = set(re.findall(r"``(\w+)``", docstrings[group]))
+                self.assertEqual(listed, expected)
+
+    def test_annotated_tables_have_no_class_value(self):
+        # A class attribute would be found before __getattr__ is called.
+        with_value = {
+            name for name in QCTables.__annotations__ if hasattr(QCTables, name)
+        }
+
+        self.assertEqual(with_value, set())
+
+    @patch.object(QCTables, "_load_fetch")
+    @patch.object(QCTables, "_fetch_group")
+    def test_annotated_tables_are_served_by_getattr(
+        self, fetch_group_mock, load_fetch_mock
+    ):
+        tables = QCTables(MagicMock(), cache_dir=self.cache_dir)
+
+        self.assertIs(tables.rnaseq, fetch_group_mock.return_value)
+        fetch_group_mock.assert_called_once_with(group_name="rnaseq")
+        self.assertIs(tables.general_fastq, load_fetch_mock.return_value)
+        load_fetch_mock.assert_called_once_with("general_fastq")
