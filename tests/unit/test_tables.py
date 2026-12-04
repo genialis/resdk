@@ -2,6 +2,7 @@ import asyncio
 import shutil
 import tempfile
 import unittest
+import warnings
 from datetime import datetime
 from io import StringIO
 from time import sleep, time
@@ -19,9 +20,11 @@ from resdk.resources import AnnotationField, AnnotationValue, Sample
 from resdk.tables import RNATables
 from resdk.tables.base import BaseTables
 from resdk.tables.qc import (
+    QCTables,
     _mate_file_groups,
     general_multiqc_parser,
     macs_prepeak_parser,
+    mitochondrial_content_parser,
 )
 
 from .utils import server_resource
@@ -758,6 +761,106 @@ class TestFragmentCounts(unittest.TestCase):
             fastq_names_per_mate=[["sampleB_L001", "sampleB_L002"]],
         )
         self.assertEqual(series["estimated_fragment_count_raw"], 10_000_000)
+
+
+class TestMitochondrialContentParser(unittest.TestCase):
+    def _parse(self, contigs):
+        # MultiQC writes one column per contig with "[mapped segments, length]".
+        header = "\t".join(["Sample"] + [contig for contig, _ in contigs])
+        row = "\t".join(["sampleA"] + [f"[{mapped}, 1000]" for _, mapped in contigs])
+        return mitochondrial_content_parser(
+            file_object=StringIO(f"{header}\n{row}"), name=123
+        )
+
+    def test_ensembl_contig_names(self):
+        series = self._parse([("1", 600), ("X", 300), ("MT", 100), ("*", 0)])
+
+        self.assertEqual(series.name, 123)
+        self.assertAlmostEqual(series["mitochondrial_reads_percent"], 10.0)
+
+    def test_ucsc_contig_names(self):
+        series = self._parse([("chr1", 750), ("chrM", 250)])
+
+        self.assertAlmostEqual(series["mitochondrial_reads_percent"], 25.0)
+
+    def test_no_mitochondrial_contig_is_missing(self):
+        series = self._parse([("chr1", 750), ("chr2", 250)])
+
+        self.assertTrue(pd.isna(series["mitochondrial_reads_percent"]))
+
+    def test_no_mapped_segments_is_missing(self):
+        series = self._parse([("chr1", 0), ("chrM", 0)])
+
+        self.assertTrue(pd.isna(series["mitochondrial_reads_percent"]))
+
+    def test_several_samples_raise(self):
+        content = "Sample\tchr1\tchrM\nsampleA\t[750, 1000]\t[250, 10]\n"
+        content += "sampleB\t[500, 1000]\t[500, 10]\n"
+
+        with self.assertRaises(ValueError):
+            mitochondrial_content_parser(file_object=StringIO(content), name=123)
+
+    def test_cells_without_contig_length_raise(self):
+        # Older MultiQC versions write only the mapped segments in each cell.
+        content = "Sample\tchr1\tchrM\nsampleA\t750\t250\n"
+
+        with self.assertRaises(ValueError):
+            mitochondrial_content_parser(file_object=StringIO(content), name=123)
+
+
+class TestQCTablesBestEffort(unittest.TestCase):
+    IDXSTATS = "multiqc_data/multiqc_samtools_idxstats.txt"
+
+    def setUp(self):
+        self.cache_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.cache_dir)
+
+    @patch.object(QCTables, "_download_session")
+    @patch.object(QCTables, "_get_data_urls")
+    @patch.object(QCTables, "_data", new_callable=PropertyMock)
+    def test_missing_or_unparsable_file_gives_empty_value(
+        self, data_mock, urls_mock, download_session_mock
+    ):
+        reports = {
+            1: b"Sample\tchr1\tchrM\nsampleA\t[750, 1000]\t[250, 10]\n",
+            2: b"Sample\tchr1\tchrM\nsampleB\t750\t250\n",
+            3: None,
+        }
+        data = []
+        for sample_id, content in reports.items():
+            datum = MagicMock()
+            datum.id = sample_id + 1000
+            datum.sample.id = sample_id
+            datum.files.return_value = [] if content is None else [self.IDXSTATS]
+            data.append(datum)
+        data_mock.return_value = data
+        urls_mock.side_effect = lambda uris: {uri: f"url/{uri}" for uri in uris}
+
+        async def fetch(self, session, url):
+            return reports[int(url.split("/")[1]) - 1000]
+
+        tables = QCTables(MagicMock(), cache_dir=self.cache_dir)
+        with (
+            patch.object(QCTables, "_fetch", fetch),
+            warnings.catch_warnings(record=True) as caught,
+        ):
+            warnings.simplefilter("always")
+            df = tables.mitochondrial_content
+
+        # Sample 3 has no idxstats file, so it is not downloaded at all.
+        self.assertEqual(
+            list(urls_mock.call_args.args[0]),
+            [f"1001/{self.IDXSTATS}", f"1002/{self.IDXSTATS}"],
+        )
+        expected = pd.DataFrame(
+            {"mitochondrial_reads_percent": [25.0, pd.NA, pd.NA]},
+            index=pd.Index([1, 2, 3], name="sample_id"),
+        ).astype("Float64")
+        assert_frame_equal(df, expected)
+        self.assertEqual(len(caught), 1)
+        self.assertIn("[2, 3]", str(caught[0].message))
 
 
 class TestMacsPrepeakParser(unittest.TestCase):
