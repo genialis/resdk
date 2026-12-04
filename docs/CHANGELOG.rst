@@ -4,6 +4,15 @@ Change Log
 
 All notable changes to this project are documented in this file.
 
+==========
+Unreleased
+==========
+
+Fixed
+-----
+- Add the missing ``QCTables`` class to the SDK Reference documentation
+
+
 ===================
 23.0.0 - 2026-11-30
 ===================
