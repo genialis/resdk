@@ -27,6 +27,12 @@ Table classes
 
    .. automethod:: __init__
 
+.. autoclass:: resdk.tables.qc.QCTables
+   :members:
+   :inherited-members:
+
+   .. automethod:: __init__
+
 .. autoclass:: resdk.tables.rna.RNATables
    :members:
    :inherited-members:

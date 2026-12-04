@@ -24,6 +24,7 @@ Fixed
 -----
 - Return missing values in ``QCTables.qorts_genebody`` for samples whose
   MultiQC report has no gene body coverage, instead of failing the download
+- Add the missing ``QCTables`` class to the SDK Reference documentation
 
 
 ===================

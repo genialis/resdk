@@ -442,6 +442,12 @@ def qorts_genebody_bias_parser(file_object, name, **kwargs):
 class QCTables(BaseTables):
     """A helper class to fetch collection's QC data.
 
+    QC data is read from the collection's MultiQC reports. Each QC table
+    is an attribute named after a data type or a group of data types.
+    A data type attribute returns one table with samples in rows. A group
+    attribute returns the tables of all data types in the group, combined
+    column-wise into one table.
+
     A simple example:
 
     .. code-block:: python
