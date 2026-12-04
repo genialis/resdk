@@ -19,6 +19,7 @@ from resdk.resources import AnnotationField, AnnotationValue, Sample
 from resdk.tables import RNATables
 from resdk.tables.base import BaseTables
 from resdk.tables.qc import (
+    QCTables,
     _mate_file_groups,
     general_multiqc_parser,
     macs_prepeak_parser,
@@ -800,3 +801,43 @@ class TestMacsPrepeakParser(unittest.TestCase):
 
         self.assertAlmostEqual(series["case_prepeak_mapped_percentage"], 0.955)
         self.assertTrue(pd.isna(series["control_prepeak_mapped_percentage"]))
+
+
+class TestQCTablesAttributes(unittest.TestCase):
+    def setUp(self):
+        self.cache_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.cache_dir)
+
+    def test_every_data_type_and_group_is_annotated(self):
+        groups = {
+            group for data in QCTables.DATA_TYPES.values() for group in data["groups"]
+        }
+        annotated_tables = {
+            name
+            for name, annotation in QCTables.__annotations__.items()
+            if annotation is pd.DataFrame
+        }
+
+        self.assertEqual(annotated_tables, set(QCTables.DATA_TYPES) | groups)
+
+    def test_annotated_tables_have_no_class_value(self):
+        # A class attribute would be found before __getattr__ is called.
+        with_value = {
+            name for name in QCTables.__annotations__ if hasattr(QCTables, name)
+        }
+
+        self.assertEqual(with_value, set())
+
+    @patch.object(QCTables, "_load_fetch")
+    @patch.object(QCTables, "_fetch_group")
+    def test_annotated_tables_are_served_by_getattr(
+        self, fetch_group_mock, load_fetch_mock
+    ):
+        tables = QCTables(MagicMock(), cache_dir=self.cache_dir)
+
+        self.assertIs(tables.rnaseq, fetch_group_mock.return_value)
+        fetch_group_mock.assert_called_once_with(group_name="rnaseq")
+        self.assertIs(tables.general_fastq, load_fetch_mock.return_value)
+        load_fetch_mock.assert_called_once_with("general_fastq")
