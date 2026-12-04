@@ -534,6 +534,92 @@ class QCTables(BaseTables):
         },
     }
 
+    # The data type and group tables are served by ``__getattr__`` and declared
+    # here for type checkers and the docs. Do not assign them a value: a class
+    # attribute would be found first and ``__getattr__`` would not be called.
+    sample_info: pd.DataFrame
+    """Sample information from the MultiQC report, one row per sample."""
+    general_fastq: pd.DataFrame
+    """FASTQ metrics from MultiQC general statistics, one row per sample."""
+    general_alignment: pd.DataFrame
+    """Alignment metrics from MultiQC general statistics, one row per sample."""
+    general_quantification: pd.DataFrame
+    """Quantification metrics from MultiQC general statistics, one row per sample."""
+    general_qc: pd.DataFrame
+    """QC metrics from MultiQC general statistics, one row per sample."""
+    macs_summary: pd.DataFrame
+    """MACS2 summary from the MultiQC report, one row per sample."""
+    macs_prepeak_metrics: pd.DataFrame
+    """ChIP-seq prepeak QC metrics from the MultiQC report, one row per sample."""
+    macs_postpeak_metrics: pd.DataFrame
+    """ChIP-seq postpeak QC metrics from the MultiQC report, one row per sample."""
+    picard_wgs_metrics: pd.DataFrame
+    """Picard WGS metrics from the MultiQC report, one row per sample."""
+    picard_alignment_summary: pd.DataFrame
+    """Picard alignment summary metrics from the MultiQC report, one row per sample."""
+    picard_duplication_metrics: pd.DataFrame
+    """Picard duplication metrics from the MultiQC report, one row per sample."""
+    picard_insert_size_metrics: pd.DataFrame
+    """Picard insert size metrics from the MultiQC report, one row per sample."""
+    picard_methylation_metrics: pd.DataFrame
+    """Picard RRBS summary metrics from the MultiQC report, one row per sample."""
+    samtools_idxstats: pd.DataFrame
+    """Samtools idxstats from the MultiQC report, one row per sample."""
+    samtools_flagstat: pd.DataFrame
+    """Samtools flagstat from the MultiQC report, one row per sample."""
+    qorts_summary: pd.DataFrame
+    """QoRTs summary from the MultiQC report, one row per sample."""
+    qorts_genebody: pd.DataFrame
+    """QoRTs gene body coverage from the MultiQC report, one row per sample."""
+    bowtie2_summary: pd.DataFrame
+    """Bowtie2 summary from the MultiQC report, one row per sample."""
+
+    rnaseq: pd.DataFrame
+    """RNA-seq data types joined into one table, one row per sample.
+
+    Data types: ``sample_info``, ``general_fastq``, ``general_alignment``,
+    ``general_quantification`` and ``general_qc``.
+    """
+    wgs: pd.DataFrame
+    """WGS data types joined into one table, one row per sample.
+
+    Data types: ``sample_info``, ``general_fastq``, ``picard_wgs_metrics``,
+    ``picard_alignment_summary``, ``picard_duplication_metrics`` and
+    ``picard_insert_size_metrics``.
+    """
+    chipseq: pd.DataFrame
+    """ChIP-seq data types joined into one table, one row per sample.
+
+    Data types: ``sample_info``, ``general_fastq``, ``macs_summary``,
+    ``macs_prepeak_metrics`` and ``macs_postpeak_metrics``.
+    """
+    wgbs: pd.DataFrame
+    """WGBS data types joined into one table, one row per sample.
+
+    Data types: ``sample_info``, ``general_fastq``, ``picard_wgs_metrics``,
+    ``picard_alignment_summary``, ``picard_duplication_metrics``,
+    ``picard_insert_size_metrics`` and ``picard_methylation_metrics``.
+    """
+    cutnrun: pd.DataFrame
+    """CUT&RUN data types joined into one table, one row per sample.
+
+    Data types: ``sample_info``, ``general_fastq``, ``macs_summary``,
+    ``macs_prepeak_metrics``, ``macs_postpeak_metrics``,
+    ``picard_duplication_metrics`` and ``bowtie2_summary``.
+    """
+    atacseq: pd.DataFrame
+    """ATAC-seq data types joined into one table, one row per sample.
+
+    Data types: ``sample_info``, ``general_fastq``, ``macs_summary``,
+    ``macs_prepeak_metrics``, ``macs_postpeak_metrics`` and ``bowtie2_summary``.
+    """
+    wes: pd.DataFrame
+    """WES data types joined into one table, one row per sample.
+
+    Data types: ``sample_info``, ``general_fastq`` and
+    ``picard_duplication_metrics``.
+    """
+
     def __init__(
         self,
         collection: Collection,

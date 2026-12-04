@@ -4,6 +4,17 @@ Change Log
 
 All notable changes to this project are documented in this file.
 
+==========
+Unreleased
+==========
+
+Added
+-----
+- Annotate the ``QCTables`` data types and groups, such as ``general_fastq``
+  and ``rnaseq``, as ``pandas.DataFrame``, so that editors and type checkers
+  can autocomplete them
+
+
 ===================
 23.0.0 - 2026-11-30
 ===================
