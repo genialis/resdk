@@ -8,8 +8,9 @@ A mutations table needs a VCF file annotated by snpEff, and snpEff needs a
 genome database too large for a seed. So the script creates, for each pair of
 uploaded VCF and BAM files, a finished snpEff data object without files, and a
 finished mutations table that serves ``mutations_table.tsv``, an output of the
-resolwe-bio tests. Both use the deployed processes, so VariantTables reads
-them through the same schemas as real results.
+resolwe-bio tests (``rnaseq_variantcalling/output/mutations.tsv``). Both use
+the deployed processes, so VariantTables reads them through the same schemas
+as real results.
 """
 
 import json
@@ -31,7 +32,10 @@ table = Path(TABLE_FILE)
 
 def latest_process(slug: str) -> Process:
     """Return the newest version of the process ``slug``."""
-    return Process.objects.filter(slug=slug).order_by("-version").first()
+    process = Process.objects.filter(slug=slug).order_by("-version").first()
+    if process is None:
+        raise LookupError(f"Process {slug} is not registered.")
+    return process
 
 
 def add_file(data: Data, path: Path):

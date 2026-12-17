@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       restore_snapshot:
-        description: "Velero snapshot to restore; the newest one with the label e2e-snapshot=restore_label when empty"
+        description: "Velero snapshot to restore; when empty, the newest one with the label e2e-snapshot=restore_label, or edge without a label"
         type: string
         required: false
       restore_label:
@@ -26,7 +26,7 @@ env:
   ENV_FILE: "/workdir/e2e/config/resolwe-bio-py.env"
   # The snapshot to restore, see e2e-seed.yml.
   RESTORE_SNAPSHOT: ${{ inputs.restore_snapshot || '' }}
-  RESTORE_LABEL: ${{ inputs.restore_label || 'edge' }}
+  RESTORE_LABEL: ${{ inputs.restore_label || '' }}
   SEED: ${{ inputs.seed || false }}
 
 jobs:
@@ -122,13 +122,28 @@ jobs:
         run: |
           echo "List backups"
           velero backup get
-          SNAPSHOT="$RESTORE_SNAPSHOT"
-          if [ -z "$SNAPSHOT" ]; then
-            SNAPSHOT=$(kubectl get backups.velero.io -n velero \
+          newest_snapshot() {
+            # Velero's sync creates the Backup objects of a new cluster all at
+            # once, so only the stored completion time orders them by age.
+            kubectl get backups.velero.io -n velero \
               -l e2e-snapshot="$RESTORE_LABEL" \
-              --sort-by=.metadata.creationTimestamp \
+              --sort-by=.status.completionTimestamp \
               -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
-              | tail -n 1)
+              | tail -n 1
+          }
+          SNAPSHOT="$RESTORE_SNAPSHOT"
+          if [ -z "$SNAPSHOT" ] && [ -z "$RESTORE_LABEL" ]; then
+            SNAPSHOT=edge
+          elif [ -z "$SNAPSHOT" ]; then
+            # Velero syncs the backups from the bucket shortly after it starts.
+            for attempt in $(seq 30); do
+              SNAPSHOT=$(newest_snapshot)
+              [ -n "$SNAPSHOT" ] && break
+              sleep 10
+            done
+            # Let a sync that is still running finish before choosing.
+            sleep 15
+            SNAPSHOT=$(newest_snapshot)
           fi
           if [ -z "$SNAPSHOT" ]; then
             echo "::error::No completed snapshot with the label e2e-snapshot=$RESTORE_LABEL"
@@ -194,7 +209,9 @@ jobs:
         if: ${{ inputs.seed }}
         run: |
           uv run python tests/functional/seed/seed_tables.py "$RUNNER_TEMP/seed_variants.json"
-          POD=$(kubectl get pod -l app.kubernetes.io/name=asgi-server -o jsonpath="{.items[0].metadata.name}")
+          # Pods of the restarted rollout may still be terminating.
+          POD=$(kubectl get pod -l app.kubernetes.io/name=asgi-server \
+            --field-selector=status.phase=Running -o jsonpath="{.items[0].metadata.name}")
           kubectl exec "$POD" -- mkdir -p /tmp/seed
           kubectl cp "$RUNNER_TEMP/seed_variants.json" "$POD":/tmp/seed/seed_variants.json
           kubectl cp tests/files/seed/mutations_table.tsv "$POD":/tmp/seed/mutations_table.tsv

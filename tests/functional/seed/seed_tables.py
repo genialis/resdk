@@ -7,7 +7,7 @@ tests only read their results.
 
 ``resdk-e2e-tables`` holds two samples, each with uploaded reads, an
 expression and a MultiQC report of the reads. ``resdk-e2e-variants`` holds two
-samples with an uploaded VCF and BAM file; ``seed_variants.py`` adds their
+samples with an uploaded BAM and VCF file; ``seed_variants.py`` adds their
 mutations tables. The regular e2e user can view both collections.
 
 Usage: ``python seed_tables.py <variants JSON path>``. The script writes the
@@ -37,8 +37,8 @@ VARIANTS_COLLECTION = "resdk-e2e-variants"
 SAMPLES = ["sample_1", "sample_2"]
 SPECIES = "Homo sapiens"
 BUILD = "GRCh38"
-#: Genes of the mutations tables; mutations_table.tsv has a KRAS variant.
-MUTATIONS = ["KRAS"]
+#: Genes of the mutations tables; mutations_table.tsv has DDX11L1 variants.
+MUTATIONS = ["DDX11L1"]
 
 #: Seconds to wait for all processes of one step.
 TIMEOUT = 1800
@@ -82,10 +82,13 @@ def move_to_sample(data: Data, sample: Sample):
 
 
 def name_sample(data: Data, name: str) -> Sample:
-    """Name the sample of an uploaded data object; return the sample."""
+    """Name the sample of an uploaded data object; return the sample.
+
+    Sample slugs are unique across the server, so the tests find samples by
+    name within their collection.
+    """
     sample = data.sample
     sample.name = name
-    sample.slug = name
     sample.save()
     return sample
 
@@ -172,8 +175,9 @@ def seed_variants(res: Resolwe) -> list[dict]:
         )
     wait_until_done([data for pair in uploads.values() for data in pair])
 
+    # upload-variants-vcf creates no sample, upload-bam does.
     for name, (variants, alignment) in uploads.items():
-        move_to_sample(alignment, name_sample(variants, name))
+        move_to_sample(variants, name_sample(alignment, name))
 
     collection.permissions.set_user(USER_USERNAME, "view")
 

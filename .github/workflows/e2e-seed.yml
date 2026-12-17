@@ -16,7 +16,6 @@ on:
     branches:
       - master
     paths:
-      - ".github/workflows/e2e-seed.yml"
       - "tests/files/seed/**"
       - "tests/functional/seed/**"
 
