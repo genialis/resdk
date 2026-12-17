@@ -3,6 +3,19 @@ name: ReSDK E2E
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      restore_snapshot:
+        description: "Velero snapshot to restore; when empty, the newest one with the label e2e-snapshot=restore_label, or edge without a label"
+        type: string
+        required: false
+      restore_label:
+        description: "Value of the e2e-snapshot label of the snapshot to restore"
+        type: string
+        required: false
+      seed:
+        description: "Seed the tables collections and save the cluster as the resdk seed snapshot instead of running the tests"
+        type: boolean
+        required: false
 
 env:
   # Registry settings.
@@ -11,6 +24,10 @@ env:
   K3D_BASE_IMAGE: genialis/ci/k3d-base:v1.36.4-k3s1
   # Environment
   ENV_FILE: "/workdir/e2e/config/resolwe-bio-py.env"
+  # The snapshot to restore, see e2e-seed.yml.
+  RESTORE_SNAPSHOT: ${{ inputs.restore_snapshot || '' }}
+  RESTORE_LABEL: ${{ inputs.restore_label || '' }}
+  SEED: ${{ inputs.seed || false }}
 
 jobs:
   e2e:
@@ -101,15 +118,43 @@ jobs:
           kubectl rollout restart deployment -n velero velero
           kubectl wait --for=condition=available --timeout=300s -n velero deployment/velero
 
-      - name: Restore Velero edge snapshot
+      - name: Restore Velero snapshot
         run: |
           echo "List backups"
           velero backup get
-          echo "Restore"
-          velero restore create --include-namespaces default --from-backup edge --wait
+          newest_snapshot() {
+            # Velero's sync creates the Backup objects of a new cluster all at
+            # once, so only the stored completion time orders them by age.
+            kubectl get backups.velero.io -n velero \
+              -l e2e-snapshot="$RESTORE_LABEL" \
+              --sort-by=.status.completionTimestamp \
+              -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
+              | tail -n 1
+          }
+          SNAPSHOT="$RESTORE_SNAPSHOT"
+          if [ -z "$SNAPSHOT" ] && [ -z "$RESTORE_LABEL" ]; then
+            SNAPSHOT=edge
+          elif [ -z "$SNAPSHOT" ]; then
+            # Velero syncs the backups from the bucket shortly after it starts.
+            for attempt in $(seq 30); do
+              SNAPSHOT=$(newest_snapshot)
+              [ -n "$SNAPSHOT" ] && break
+              sleep 10
+            done
+            # Let a sync that is still running finish before choosing.
+            sleep 15
+            SNAPSHOT=$(newest_snapshot)
+          fi
+          if [ -z "$SNAPSHOT" ]; then
+            echo "::error::No completed snapshot with the label e2e-snapshot=$RESTORE_LABEL"
+            exit 1
+          fi
+          echo "SNAPSHOT=$SNAPSHOT" >> "$GITHUB_ENV"
+          echo "Restore $SNAPSHOT"
+          velero restore create --include-namespaces default --from-backup "$SNAPSHOT" --wait
           echo "Get restore"
           velero restore get
-          RESTORE_NAME=$(velero restore get | grep edge | awk '{print $1}')
+          RESTORE_NAME=$(velero restore get | grep "$SNAPSHOT" | awk '{print $1}')
           echo "Describe restore"
           velero restore describe $RESTORE_NAME
           echo "Logs restore"
@@ -119,8 +164,8 @@ jobs:
         run: |
           # Until postgres is fully restored, the services will fail
           kubectl wait --for=condition=available --timeout=1200s -n default deployment/postgres
-          # Patch the channels manager to use the null executor
-          kubectl patch deployment channels-manager -n default --patch '{
+          # The tests use the null executor; the seed runs its processes.
+          [ "$SEED" = "true" ] || kubectl patch deployment channels-manager -n default --patch '{
             "spec": {
               "template": {
                 "spec": {
@@ -154,7 +199,38 @@ jobs:
           ping local.genialis.io -c 1
 
       - name: Run tests
+        if: ${{ !inputs.seed }}
         run: |
           # Make sure `python` refers to the tox environment's Python
           uv run pytest --cov=resdk --cov-report=xml:.reports/resdk_e2e_cov.xml \
             --junit-xml=.reports/resdk_e2e_report.xml -rs tests/functional/**/e2e_*.py
+
+      - name: Seed the tables collections
+        if: ${{ inputs.seed }}
+        run: |
+          uv run python tests/functional/seed/seed_tables.py "$RUNNER_TEMP/seed_variants.json"
+          # Pods of the restarted rollout may still be terminating.
+          POD=$(kubectl get pod -l app.kubernetes.io/name=asgi-server \
+            --field-selector=status.phase=Running -o jsonpath="{.items[0].metadata.name}")
+          kubectl exec "$POD" -- mkdir -p /tmp/seed
+          kubectl cp "$RUNNER_TEMP/seed_variants.json" "$POD":/tmp/seed/seed_variants.json
+          kubectl cp tests/files/seed/mutations_table.tsv "$POD":/tmp/seed/mutations_table.tsv
+          kubectl cp tests/functional/seed/seed_variants.py "$POD":/tmp/seed/seed_variants.py
+          kubectl exec "$POD" -- sh -c "cd /tmp/seed && /apps/genialis-base/manage.py shell < seed_variants.py"
+
+      - name: Save the seed snapshot
+        if: ${{ inputs.seed }}
+        run: |
+          kubectl apply -k /workdir/e2e/crd/external-snapshotter/
+          NAME="resdk-${{ github.run_id }}-${{ github.run_attempt }}"
+          echo "Create backup $NAME from $SNAPSHOT"
+          velero backup create "$NAME" --include-namespaces default \
+            --labels "e2e-snapshot=resdk,e2e-base=$SNAPSHOT" --ttl 720h --wait
+          velero backup describe "$NAME"
+          velero backup logs "$NAME"
+          # --wait also returns on PartiallyFailed and Failed.
+          PHASE=$(kubectl get backups.velero.io -n velero "$NAME" -o jsonpath='{.status.phase}')
+          if [ "$PHASE" != "Completed" ]; then
+            echo "::error::Backup $NAME ended in phase $PHASE"
+            exit 1
+          fi

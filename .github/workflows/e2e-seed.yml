@@ -1,0 +1,32 @@
+name: ReSDK E2E seed
+
+# Builds the collections of the tables e2e tests on the edge snapshot from
+# genialis-deploy and saves the result as a snapshot labelled
+# e2e-snapshot=resdk, so the tests read prepared data instead of production.
+
+on:
+  # Started by velero_ci in genialis-deploy after it saves a new edge snapshot.
+  workflow_dispatch:
+    inputs:
+      base_snapshot:
+        description: "Edge snapshot to build on; the newest one when empty"
+        type: string
+        required: false
+  push:
+    branches:
+      - master
+    paths:
+      - "tests/files/seed/**"
+      - "tests/functional/seed/**"
+
+concurrency:
+  group: e2e-seed
+  cancel-in-progress: false
+
+jobs:
+  seed:
+    uses: ./.github/workflows/e2e.yaml
+    with:
+      restore_snapshot: ${{ inputs.base_snapshot || '' }}
+      restore_label: edge
+      seed: true
